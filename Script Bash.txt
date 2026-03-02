@@ -1,0 +1,131 @@
+#!/bin/bash
+
+# *****************************************************************************
+# backup_helper.sh
+# Скрипт для создания резервных копий с проверками, логированием и уведомлениями
+# *****************************************************************************
+
+# ---------- Цвета для вывода (опционально) ----------
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m' # No Color
+
+# ---------- Базовые переменные ----------
+BACKUP_DIR="$HOME/backups"
+LOG_FILE="$BACKUP_DIR/backup.log"
+TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
+
+# ---------- Функция логирования ----------
+log_message() {
+    local msg="$1"
+    local timestamp=$(date +"%Y-%m-%d %H:%M:%S")
+    echo "$timestamp - $msg" >> "$LOG_FILE"
+    echo -e "${GREEN}[LOG]${NC} $msg"
+}
+
+# ---------- Проверка аргументов ----------
+if [ $# -eq 0 ]; then
+    echo -e "${RED}Ошибка: Укажите директорию для резервного копирования${NC}"
+    echo "Пример: $0 /path/to/directory"
+    exit 1
+fi
+
+SOURCE_DIR="$1"
+
+# ---------- Проверка существования исходной директории ----------
+if [ ! -d "$SOURCE_DIR" ]; then
+    echo -e "${RED}Ошибка: Директория $SOURCE_DIR не существует${NC}"
+    exit 1
+fi
+
+# ---------- Создание директории для бэкапов, если её нет ----------
+mkdir -p "$BACKUP_DIR" || {
+    echo -e "${RED}Ошибка: не удалось создать $BACKUP_DIR${NC}"
+    exit 1
+}
+
+# ---------- Начало работы ----------
+log_message "--- Запуск резервного копирования ---"
+log_message "Источник: $SOURCE_DIR"
+
+# ---------- Проверка свободного места (минимум 100 МБ) ----------
+MIN_SPACE_MB=100
+# Получаем доступное место в 1K-блоках
+AVAILABLE_SPACE_KB=$(df "$BACKUP_DIR" | awk 'NR==2 {print $4}')
+# Переводим в мегабайты (целочисленное деление в bash)
+AVAILABLE_SPACE_MB=$((AVAILABLE_SPACE_KB / 1024))
+
+if [ "$AVAILABLE_SPACE_MB" -lt "$MIN_SPACE_MB" ]; then
+    log_message "${YELLOW}Внимание: свободного места только ${AVAILABLE_SPACE_MB} МБ (нужно минимум ${MIN_SPACE_MB} МБ)${NC}"
+    read -p "Продолжить создание бэкапа? (y/n): " yn
+    case $yn in
+        [Yy]* )
+            log_message "Пользователь решил продолжить несмотря на недостаток места."
+            ;;
+        [Nn]* )
+            log_message "Операция отменена пользователем из-за недостатка места."
+            exit 0
+            ;;
+        * )
+            log_message "Неверный ввод, операция отменена."
+            exit 1
+            ;;
+    esac
+fi
+
+# ---------- Формирование имени архива ----------
+BASENAME=$(basename "$SOURCE_DIR")
+BACKUP_FILE="${BACKUP_DIR}/${BASENAME}_backup_${TIMESTAMP}.tar.gz"
+
+# ---------- Создание архива ----------
+log_message "Создание архива: $BACKUP_FILE"
+# Используем -C, чтобы перейти в родительскую директорию исходной папки,
+# и указываем только имя папки, чтобы в архиве не было лишних путей.
+tar -czf "$BACKUP_FILE" -C "$(dirname "$SOURCE_DIR")" "$BASENAME" 2>> "$LOG_FILE"
+
+# ---------- Проверка результата ----------
+if [ $? -eq 0 ]; then
+    # Получаем размер файла
+    FILE_SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
+    log_message "Архив успешно создан: $BACKUP_FILE ($FILE_SIZE)"
+else
+    log_message "${RED}ОШИБКА: архив не создан${NC}"
+    exit 1
+fi
+
+# ---------- Дополнительная информация ----------
+log_message "Информация об архиве:"
+
+# Размер архива (ещё раз, для красоты)
+echo "Размер: $(du -h "$BACKUP_FILE" | cut -f1)"
+
+# Количество файлов в архиве
+FILE_COUNT=$(tar -tzf "$BACKUP_FILE" | wc -l)
+echo "Файлов в архиве: $FILE_COUNT"
+
+# Контрольная сумма MD5
+if command -v md5sum &>/dev/null; then
+    MD5=$(md5sum "$BACKUP_FILE" | cut -d' ' -f1)
+    echo "Контрольная сумма (md5): $MD5"
+else
+    echo "md5sum не найден, пропускаем расчёт контрольной суммы."
+fi
+
+# ---------- Отправляем уведомление (имитация) ----------
+NOTIFY_FILE="$BACKUP_DIR/last_notification.txt"
+{
+    echo "=== УВЕДОМЛЕНИЕ ==="
+    echo "Резервная копия $BASENAME создана успешно"
+    echo "Время: $(date)"
+    echo "Файл: $BACKUP_FILE"
+} > "$NOTIFY_FILE"
+
+log_message "Резервное копирование завершено успешно!"
+log_message "Лог сохранён: $LOG_FILE"
+
+# ---------- Вывод последних 5 записей лога ----------
+echo -e "\n${YELLOW}Последние записи в логе:${NC}\n"
+tail -5 "$LOG_FILE"
+
+exit 0
